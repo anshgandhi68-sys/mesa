@@ -1,9 +1,16 @@
 """Regression tests for insertion-order ranking of equal-distance agents."""
 
+import pickle
+
 import numpy as np
 
-from mesa import Model
+from mesa import Agent, Model
 from mesa.experimental.continuous_space import ContinuousSpace, ContinuousSpaceAgent
+from mesa.experimental.locations import ContinuousLocation
+
+
+class _LocatedAgent(Agent):
+    position = ContinuousLocation("space")
 
 
 def test_k_nearest_agents_returns_tied_agents_in_insertion_order():
@@ -99,3 +106,47 @@ def test_k_nearest_agents_preserves_tie_order_after_removal():
 
     assert nearest_one == [agents[1]]
     assert nearest_two == [agents[1], agents[2]]
+
+
+def test_k_nearest_agents_uses_space_insertion_order_over_creation_order():
+    """Tie-breaking ranks by space entry order even when ContinuousLocation decouples it from unique_id."""
+    model = Model(rng=42)
+    model.space = ContinuousSpace([[0, 10], [0, 10]], random=model.random)
+    first_created = _LocatedAgent(model)
+    second_created = _LocatedAgent(model)
+    third_created = _LocatedAgent(model)
+
+    # Enter out of creation order: second_created, third_created, then first_created.
+    second_created.position = [4, 5]
+    third_created.position = [5, 6]
+    first_created.position = [6, 5]
+
+    nearest_one, _ = model.space.get_k_nearest_agents([5, 5], k=1)
+    nearest_all, _ = model.space.get_k_nearest_agents([5, 5], k=3)
+    assert nearest_one == [second_created]
+    assert nearest_all == [second_created, third_created, first_created]
+
+    # Removing and re-entering puts second_created behind first_created.
+    second_created.position = None
+    second_created.position = [4, 5]
+    nearest_reordered, _ = model.space.get_k_nearest_agents([5, 5], k=3)
+    assert nearest_reordered == [third_created, first_created, second_created]
+
+
+def test_k_nearest_agents_insertion_order_survives_growth_and_pickle():
+    """Expanding storage beyond initial n_agents and pickling preserve insertion order."""
+    model = Model(rng=42)
+    model.space = ContinuousSpace([[0, 100], [0, 100]], random=model.random, n_agents=2)
+    agents = [_LocatedAgent(model) for _ in range(25)]
+
+    # Insert in reverse creation order at exact equal distance from (50, 50).
+    tie_coords = ([45, 50], [55, 50], [50, 45], [50, 55])
+    for offset, agent in enumerate(reversed(agents)):
+        agent.position = tie_coords[offset % len(tie_coords)]
+
+    nearest, _ = model.space.get_k_nearest_agents([50, 50], k=3)
+    assert nearest == [agents[-1], agents[-2], agents[-3]]
+
+    restored_model = pickle.loads(pickle.dumps(model))  # noqa: S301
+    restored_nearest, _ = restored_model.space.get_k_nearest_agents([50, 50], k=3)
+    assert [a.unique_id for a in restored_nearest] == [a.unique_id for a in nearest]

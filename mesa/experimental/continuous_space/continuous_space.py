@@ -106,6 +106,8 @@ class ContinuousSpace[A: ContinuousSpaceAgent]:
         # the list of agents in the space
         self.active_agents = []
         self._n_agents = 0  # the number of active agents in the space
+        self._insertion_seq = 0
+        self._agent_insertion_order: np.ndarray = np.empty(n_agents, dtype=np.int64)
 
         #  a mapping from agents to index and vice versa
         self._index_to_agent: dict[int, Agent] = {}
@@ -154,12 +156,18 @@ class ContinuousSpace[A: ContinuousSpaceAgent]:
             new_positions[:current_capacity] = self._agent_positions
             self._agent_positions = new_positions
 
+            new_orders = np.empty(new_capacity, dtype=np.int64)
+            new_orders[:current_capacity] = self._agent_insertion_order
+            self._agent_insertion_order = new_orders
+
         if holder is None:
             agent._mesa_index = index
         else:
             holder._mesa_index = index
             self._holders[agent] = holder
         self._index_to_agent[index] = agent
+        self._agent_insertion_order[index] = self._insertion_seq
+        self._insertion_seq += 1
 
         # we want to maintain a view rather than a copy on the active agents and positions
         # this is essential for the performance of the rest of this code
@@ -185,8 +193,9 @@ class ContinuousSpace[A: ContinuousSpaceAgent]:
             # Swap in active_agents list
             self.active_agents[index] = last_agent
 
-            # Swap in numpy array
+            # Swap in numpy arrays
             self._agent_positions[index] = self._agent_positions[last_index]
+            self._agent_insertion_order[index] = self._agent_insertion_order[last_index]
 
             holders.get(last_agent, last_agent)._mesa_index = index
             self._index_to_agent[index] = last_agent
@@ -379,6 +388,7 @@ class ContinuousSpace[A: ContinuousSpaceAgent]:
         # np.argpartition expects zero-based index (k-1) and returns the indices
         # of the k smallest distances.
         indices = np.argpartition(dists, k - 1)[:k]
+        insertion_orders = self._agent_insertion_order
 
         # argpartition may choose any agents tied at the cutoff. Keep all closer
         # agents, then fill the remaining places with the earliest inserted ties.
@@ -387,7 +397,7 @@ class ContinuousSpace[A: ContinuousSpaceAgent]:
         cutoff_ties = np.flatnonzero(dists == cutoff)
         if len(cutoff_ties) > k - len(closer):
             cutoff_indices = np.flatnonzero(dists[indices] == cutoff)
-            cutoff_ties = sorted(cutoff_ties, key=lambda i: agents[i].unique_id)
+            cutoff_ties = sorted(cutoff_ties, key=lambda i: int(insertion_orders[i]))
             indices[cutoff_indices] = cutoff_ties[: k - len(closer)]
 
         # Preserve the partial-selection ordering between distinct distances,
@@ -398,7 +408,7 @@ class ContinuousSpace[A: ContinuousSpaceAgent]:
         for positions in tied_positions.values():
             if len(positions) > 1:
                 indices[positions] = sorted(
-                    indices[positions], key=lambda i: agents[i].unique_id
+                    indices[positions], key=lambda i: int(insertion_orders[i])
                 )
 
         agents = [agents[i] for i in indices]
